@@ -48,7 +48,7 @@
 ### 方式一：Homebrew（推荐，macOS / Linux）
 
 ```bash
-brew tap yourname/webopen
+brew tap Naclarb/webopen
 brew install webopen
 ```
 
@@ -57,7 +57,7 @@ brew install webopen
 ### 方式二：源码安装（任意 Linux）
 
 ```bash
-git clone https://github.com/yourname/webopen.git
+git clone https://github.com/Naclarb/webopen.git
 cd webopen
 sudo make install
 ```
@@ -66,7 +66,7 @@ sudo make install
 
 ### 方式三：手动下载
 
-从 [Releases](https://github.com/yourname/webopen/releases) 页面下载 `webopen` 脚本，放到 `$PATH` 目录下（如 `~/.local/bin`），并手动创建软链接：
+从 [Releases](https://github.com/Naclarb/webopen/releases) 页面下载 `webopen` 脚本，放到 `$PATH` 目录下（如 `~/.local/bin`），并手动创建软链接：
 
 ```bash
 chmod +x webopen
