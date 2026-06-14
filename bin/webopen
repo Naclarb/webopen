@@ -1,0 +1,403 @@
+#!/usr/bin/env bash
+#
+# webopen / wi — 命令行书签管理器
+# https://github.com/yourname/webopen
+#
+# 借鉴 zoxide 的交互体验：短命令、模糊搜索、极简配置。
+# 依赖: fzf（交互模式）、xdg-open / wslview（打开网址）
+
+VERSION="0.3.0"
+
+# ============================================================
+# Configuration
+# ============================================================
+BOOKMARK_FILE="${WEBOPEN_BOOKMARKS:-$HOME/.config/webopen/bookmarks.txt}"
+FZF_OPTS="${WEBOPEN_FZF_OPTS:---height=10 --border}"
+NO_COLOR="${WEBOPEN_NO_COLOR:-}"
+
+# ============================================================
+# Global state (can be overridden by CLI flags)
+# ============================================================
+QUIET=false
+CONFIRM=false
+BROWSER_CMD="${BROWSER:-}"
+
+# ============================================================
+# Environment detection
+# ============================================================
+IS_WSL=false
+if [[ -n "${WSL_DISTRO_NAME:-}" ]] || ([[ -f /proc/version ]] && grep -qi microsoft /proc/version 2>/dev/null); then
+    IS_WSL=true
+fi
+
+# ============================================================
+# Built-in site presets
+# ============================================================
+declare -A COMMON_SITES=(
+    [baidu]="https://baidu.com"
+    [google]="https://google.com"
+    [github]="https://github.com"
+    [stackoverflow]="https://stackoverflow.com"
+    [youtube]="https://youtube.com"
+    [zhihu]="https://zhihu.com"
+    [bilibili]="https://bilibili.com"
+    [twitter]="https://twitter.com"
+    [reddit]="https://reddit.com"
+    [wikipedia]="https://wikipedia.org"
+    [arch]="https://archlinux.org"
+    [npm]="https://www.npmjs.com"
+    [pypi]="https://pypi.org"
+    [docker]="https://hub.docker.com"
+)
+
+# ============================================================
+# Utilities
+# ============================================================
+msg() {
+    [[ "$QUIET" == false ]] && echo "$@"
+}
+
+die() {
+    echo "错误: $*" >&2
+    exit 1
+}
+
+# ============================================================
+# Core: open a URL
+# ============================================================
+open_url() {
+    local url="$1"
+
+    if [[ -n "$BROWSER_CMD" ]]; then
+        "$BROWSER_CMD" "$url"
+    elif [[ "$IS_WSL" == true ]]; then
+        if command -v wslview &>/dev/null; then
+            wslview "$url"
+        else
+            cmd.exe /c start "$url" 2>/dev/null
+        fi
+    elif command -v xdg-open &>/dev/null; then
+        xdg-open "$url"
+    elif command -v open &>/dev/null; then
+        open "$url"
+    else
+        die "无法打开网址。请安装 xdg-open、wslu，或设置 BROWSER 环境变量"
+    fi
+}
+
+# open with optional --confirm prompt
+do_open() {
+    local url="$1"
+    if [[ "$CONFIRM" == true ]]; then
+        read -p "打开 $url？[Y/n] " ans
+        [[ "$ans" =~ ^[Nn] ]] && { msg "已取消"; return 0; }
+    fi
+    open_url "$url"
+}
+
+# ============================================================
+# URL auto-completion
+# ============================================================
+guess_url() {
+    local key="$1"
+    if [[ -n "${COMMON_SITES[$key]:-}" ]]; then
+        echo "${COMMON_SITES[$key]}"
+        return 0
+    fi
+    echo "https://$key.com"
+}
+
+# ============================================================
+# Bookmark CRUD
+# ============================================================
+add_bookmark() {
+    local key="$1" url="$2"
+    [[ -z "$key" ]] && die "请提供关键词"
+
+    if grep -q "^$key|" "$BOOKMARK_FILE" 2>/dev/null; then
+        die "书签 '$key' 已存在（使用 'wi rm $key' 删除）"
+    fi
+
+    if [[ -z "$url" ]]; then
+        url=$(guess_url "$key")
+        msg "自动补全网址: $url"
+        read -p "确认添加？[Y/n] " ans
+        [[ "$ans" =~ ^[Nn] ]] && { msg "已取消"; return 0; }
+    fi
+
+    echo "$key|$url" >> "$BOOKMARK_FILE"
+    msg "已添加书签: $key → $url"
+}
+
+remove_bookmark() {
+    local key="$1"
+    [[ -z "$key" ]] && die "用法: wi rm <关键词>"
+
+    if ! grep -q "^$key|" "$BOOKMARK_FILE" 2>/dev/null; then
+        die "未找到书签: $key"
+    fi
+
+    grep -v "^$key|" "$BOOKMARK_FILE" > "${BOOKMARK_FILE}.tmp"
+    mv "${BOOKMARK_FILE}.tmp" "$BOOKMARK_FILE"
+    msg "已删除书签: $key"
+}
+
+list_bookmarks() {
+    if [[ ! -s "$BOOKMARK_FILE" ]]; then
+        echo "暂无书签，使用 'wi add <关键词>' 添加"
+        return 0
+    fi
+
+    local count
+    count=$(wc -l < "$BOOKMARK_FILE")
+    echo "书签列表（共 $count 个）:"
+    awk -F'|' '{printf "  %-20s → %s\n", $1, $2}' "$BOOKMARK_FILE"
+}
+
+# ============================================================
+# Interactive (fzf-based)
+# ============================================================
+interactive_open() {
+    [[ ! -s "$BOOKMARK_FILE" ]] && die "书签为空，请先添加"
+    command -v fzf &>/dev/null || die "交互模式需要 fzf，请安装 fzf"
+
+    local selected
+    selected=$(awk -F'|' '{print $1}' "$BOOKMARK_FILE" | fzf --prompt="选择书签: " $FZF_OPTS)
+    if [[ -n "$selected" ]]; then
+        local url
+        url=$(grep "^$selected|" "$BOOKMARK_FILE" | cut -d'|' -f2)
+        do_open "$url"
+    fi
+}
+
+# Non-interactive fuzzy match (for "wi <partial>" with fzf --filter)
+fuzzy_open() {
+    local query="$1"
+    command -v fzf &>/dev/null || return 1
+    [[ ! -s "$BOOKMARK_FILE" ]] && return 1
+
+    local selected
+    selected=$(awk -F'|' '{print $1}' "$BOOKMARK_FILE" | fzf --filter="$query" --select-1 --exit-0 $FZF_OPTS 2>/dev/null)
+    if [[ -n "$selected" ]]; then
+        local url
+        url=$(grep "^$selected|" "$BOOKMARK_FILE" | cut -d'|' -f2)
+        do_open "$url"
+        return 0
+    fi
+    return 1
+}
+
+interactive_remove() {
+    [[ ! -s "$BOOKMARK_FILE" ]] && die "书签为空"
+    command -v fzf &>/dev/null || die "交互模式需要 fzf，请安装 fzf"
+
+    local selected
+    selected=$(awk -F'|' '{print $1}' "$BOOKMARK_FILE" | fzf --prompt="选择要删除的书签（Tab 多选）: " $FZF_OPTS --multi)
+    if [[ -n "$selected" ]]; then
+        while IFS= read -r key; do
+            grep -v "^$key|" "$BOOKMARK_FILE" > "${BOOKMARK_FILE}.tmp"
+            mv "${BOOKMARK_FILE}.tmp" "$BOOKMARK_FILE"
+            echo "已删除: $key"
+        done <<< "$selected"
+    fi
+}
+
+# ============================================================
+# Import / Export
+# ============================================================
+import_html() {
+    local file="$1"
+    [[ -f "$file" ]] || die "文件不存在: $file"
+
+    mkdir -p "$(dirname "$BOOKMARK_FILE")"
+    touch "$BOOKMARK_FILE"
+
+    local count=0
+    # Firefox / Chrome 导出格式: <DT><A HREF="..." ADD_DATE="...">标题</A>
+    local href_re='HREF="([^"]+)"[^>]*>([^<]+)</[aA]>'
+    while IFS= read -r line; do
+        if [[ "$line" =~ $href_re ]]; then
+            local url="${BASH_REMATCH[1]}"
+            local title="${BASH_REMATCH[2]}"
+            # Skip non-web links
+            [[ -z "$url" || "$url" == javascript:* || "$url" == about:* ]] && continue
+
+            # Derive key from page title
+            local key
+            key=$(echo "$title" \
+                | tr '[:upper:]' '[:lower:]' \
+                | sed 's/[^a-z0-9]/-/g; s/--*/-/g; s/^-//; s/-$//')
+            [[ -z "$key" ]] && continue
+
+            # Skip duplicate keys
+            grep -q "^$key|" "$BOOKMARK_FILE" 2>/dev/null && continue
+
+            echo "$key|$url" >> "$BOOKMARK_FILE"
+            ((count++))
+        fi
+    done < "$file"
+
+    msg "已导入 $count 个书签"
+}
+
+export_bookmarks() {
+    [[ -s "$BOOKMARK_FILE" ]] || die "书签为空，无可导出"
+
+    local format="${1:-txt}"
+    case "$format" in
+        --json|json)
+            echo "["
+            local first=true key url
+            while IFS='|' read -r key url; do
+                $first || echo ","
+                first=false
+                printf '  { "key": "%s", "url": "%s" }' \
+                    "$(echo "$key" | sed 's/"/\\"/g')" \
+                    "$(echo "$url" | sed 's/"/\\"/g')"
+            done < "$BOOKMARK_FILE"
+            echo ""
+            echo "]"
+            ;;
+        --md|--markdown|md|markdown)
+            echo "## webopen 书签"
+            echo ""
+            echo "| 快捷键 | 网址 |"
+            echo "|--------|------|"
+            awk -F'|' '{printf "| %s | %s |\n", $1, $2}' "$BOOKMARK_FILE"
+            ;;
+        --txt|txt|*)
+            cat "$BOOKMARK_FILE"
+            ;;
+    esac
+}
+
+# ============================================================
+# Help
+# ============================================================
+show_help() {
+    cat <<EOF
+webopen / wi v$VERSION — 命令行书签管理器
+
+用法:
+  wi add <关键词> [网址]     添加书签（不提供网址则自动补全）
+  wi rm <关键词>            删除书签
+  wi rm --interactive       交互式删除（Tab 多选）
+  wi list                   列出所有书签
+  wi import <HTML文件>      从 Firefox/Chrome 书签 HTML 导入
+  wi export [--json|--md]   导出书签（默认 txt 格式）
+  wi <关键词>               打开对应书签（支持模糊搜索）
+  wi                        交互式选择书签（fzf）
+
+全局选项:
+  --quiet                   静默模式（不输出提示信息）
+  --confirm                 打开前确认
+  --browser <程序>          指定浏览器（如 firefox, google-chrome）
+
+环境变量:
+  WEBOPEN_BOOKMARKS         书签文件路径（默认: ~/.config/webopen/bookmarks.txt）
+  BROWSER                   默认浏览器
+  WEBOPEN_FZF_OPTS          fzf 额外选项（默认: --height=10 --border）
+  WEBOPEN_NO_COLOR          设为 1 关闭彩色输出
+
+示例:
+  wi add gg https://google.com
+  wi gg
+  wi add baidu                       # 自动补全为 https://baidu.com
+  wi add https://example.com         # 自动提取 example 为关键词
+  wi                                 # 用 fzf 选择书签
+  wi --browser firefox gg
+  wi export --json > bookmarks.json
+EOF
+}
+
+# ============================================================
+# Main
+# ============================================================
+
+main() {
+    local subcmd="$1"
+    shift 2>/dev/null || true
+
+    case "$subcmd" in
+        add)
+            # "wi add https://example.com" → auto-extract key
+            if [[ $# -eq 1 && "$1" =~ ^https?:// ]]; then
+                local key
+                key=$(echo "$1" | sed -E 's|^https?://(www\.)?([^/]+).*$|\2|' | cut -d. -f1)
+                add_bookmark "$key" "$1"
+            else
+                add_bookmark "$1" "$2"
+            fi
+            ;;
+        rm)
+            if [[ "$1" == "--interactive" ]]; then
+                interactive_remove
+            else
+                remove_bookmark "$1"
+            fi
+            ;;
+        list)
+            list_bookmarks
+            ;;
+        import)
+            import_html "$1"
+            ;;
+        export)
+            export_bookmarks "${1:-}"
+            ;;
+        tui|t|--tui)
+            exec webopen-tui "$@"
+            ;;
+        -h|--help|help)
+            show_help
+            ;;
+        -v|--version)
+            echo "webopen version $VERSION"
+            ;;
+        "")
+            interactive_open
+            ;;
+        *)
+            local key="$subcmd"
+            # 1. Exact match
+            if grep -q "^$key|" "$BOOKMARK_FILE" 2>/dev/null; then
+                local url
+                url=$(grep "^$key|" "$BOOKMARK_FILE" | cut -d'|' -f2)
+                do_open "$url"
+            # 2. Fuzzy match via fzf
+            elif command -v fzf &>/dev/null && fuzzy_open "$key"; then
+                :  # fuzzy_open handled it
+            # 3. Prompt to add as new bookmark
+            else
+                echo "未找到 '$key'，是否添加为书签？"
+                local url
+                url=$(guess_url "$key")
+                echo "自动补全: $url"
+                read -p "确认添加？[Y/n] " ans
+                [[ ! "$ans" =~ ^[Nn] ]] && add_bookmark "$key" "$url"
+            fi
+            ;;
+    esac
+}
+
+# Ensure bookmark file exists
+mkdir -p "$(dirname "$BOOKMARK_FILE")"
+touch "$BOOKMARK_FILE"
+
+# Parse global options from the front of the argument list.
+# Known flags are consumed; everything else is collected as
+# subcommand + arguments.
+declare -a REMAINING=()
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --quiet)    QUIET=true; shift ;;
+        --confirm)  CONFIRM=true; shift ;;
+        --browser)  BROWSER_CMD="$2"; shift 2 ;;
+        --)         shift; break ;;
+        *)          REMAINING+=("$1"); shift ;;
+    esac
+done
+REMAINING+=("$@")
+
+# Dispatch with remaining args
+main "${REMAINING[@]}"

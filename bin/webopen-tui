@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""
+webopen-tui — Textual TUI for webopen bookmark manager.
+Shares the same bookmark file (~/.config/webopen/bookmarks.txt) and
+BROWSER / WEBOPEN_BOOKMARKS / WSL_DISTRO_NAME environment variables
+as the CLI counterpart.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Final
+
+import time
+
+from textual import on
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.events import Click
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Footer, Header, Input, Label
+
+# ============================================================
+# Configuration
+# ============================================================
+
+BOOKMARK_FILE: Final[Path] = Path(
+    os.environ.get(
+        "WEBOPEN_BOOKMARKS",
+        Path.home() / ".config" / "webopen" / "bookmarks.txt",
+    )
+)
+
+# Detect WSL
+_IS_WSL: Final[bool] = bool(os.environ.get("WSL_DISTRO_NAME")) or (
+    Path("/proc/version").exists()
+    and "microsoft" in Path("/proc/version").read_text().lower()
+)
+
+# ============================================================
+# File I/O helpers (shared logic with bash script)
+# ============================================================
+
+
+def load_bookmarks() -> list[tuple[str, str]]:
+    """Read bookmarks from file. Returns list of (key, url) tuples."""
+    if not BOOKMARK_FILE.exists():
+        return []
+    result: list[tuple[str, str]] = []
+    with open(BOOKMARK_FILE, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if "|" in line and not line.startswith("#"):
+                key, url = line.split("|", 1)
+                result.append((key, url))
+    return result
+
+
+def append_bookmark(key: str, url: str) -> None:
+    """Append a single bookmark to the file."""
+    BOOKMARK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with open(BOOKMARK_FILE, "a", encoding="utf-8") as f:
+        f.write(f"{key}|{url}\n")
+
+
+def remove_bookmark_by_key(target: str) -> None:
+    """Remove a bookmark by key from the file (rewrite in-place)."""
+    if not BOOKMARK_FILE.exists():
+        return
+    lines = BOOKMARK_FILE.read_text(encoding="utf-8").splitlines()
+    with open(BOOKMARK_FILE, "w", encoding="utf-8") as f:
+        for line in lines:
+            if not line.startswith(f"{target}|"):
+                f.write(line + "\n")
+
+
+# ============================================================
+# URL opening (identical logic to bash version)
+# ============================================================
+
+
+def open_url(url: str) -> None:
+    """Open a URL in the default browser, respecting BROWSER and WSL."""
+    browser = os.environ.get("BROWSER")
+    kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+
+    try:
+        if browser:
+            subprocess.Popen([browser, url], start_new_session=True, **kwargs)
+        elif _IS_WSL:
+            if shutil.which("wslview"):
+                subprocess.Popen(["wslview", url], **kwargs)
+            else:
+                subprocess.Popen(
+                    ["cmd.exe", "/c", "start", url], **kwargs
+                )
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", url], **kwargs)
+        else:
+            subprocess.Popen(["xdg-open", url], **kwargs)
+    except OSError as exc:
+        # This runs before the app's notify() is available, caller handles
+        raise RuntimeError(f"无法打开网址: {exc}") from exc
+
+
+# ============================================================
+# Screens
+# ============================================================
+
+
+class AddBookmarkScreen(ModalScreen[tuple[str, str] | None]):
+    """Modal screen for adding a new bookmark."""
+
+    CSS = """
+    #dialog {
+        width: 50;
+        height: auto;
+        padding: 1 2;
+        border: thick $primary;
+        background: $surface;
+    }
+
+    #title {
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #key-input, #url-input {
+        margin-bottom: 1;
+    }
+
+    #buttons {
+        height: 3;
+        align: center middle;
+    }
+
+    Button {
+        margin: 0 1;
+    }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label("添加书签", id="title")
+            yield Input(placeholder="关键词 (如: github)", id="key-input")
+            yield Input(
+                placeholder="网址 (如: https://github.com)", id="url-input"
+            )
+            with Horizontal(id="buttons"):
+                yield Button("添加", variant="primary", id="add-btn")
+                yield Button("取消", id="cancel-btn")
+
+    @on(Button.Pressed, "#add-btn")
+    def on_add(self) -> None:
+        key = self.query_one("#key-input", Input).value.strip()
+        url = self.query_one("#url-input", Input).value.strip()
+        if not key or not url:
+            self.notify("关键词和网址都不能为空", severity="error")
+            return
+        if not url.startswith("http://") and not url.startswith("https://"):
+            url = "https://" + url
+        self.dismiss((key, url))
+
+    @on(Button.Pressed, "#cancel-btn")
+    def on_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class DeleteConfirm(ModalScreen[bool]):
+    """Confirmation dialog for deleting a bookmark."""
+
+    CSS = """
+    #dialog {
+        width: 50;
+        height: auto;
+        padding: 1 2;
+        border: thick $error;
+        background: $surface;
+    }
+
+    #title {
+        text-style: bold;
+        margin-bottom: 1;
+    }
+
+    #buttons {
+        height: 3;
+        align: center middle;
+    }
+
+    Button {
+        margin: 0 1;
+    }
+    """
+
+    def __init__(self, key: str, url: str) -> None:
+        super().__init__()
+        self._key = key
+        self._url = url
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Label(f"删除书签: {self._key} → {self._url}?", id="title")
+            with Horizontal(id="buttons"):
+                yield Button("删除", variant="error", id="confirm-btn")
+                yield Button("取消", id="cancel-btn")
+
+    @on(Button.Pressed, "#confirm-btn")
+    def on_confirm(self) -> None:
+        self.dismiss(True)
+
+    @on(Button.Pressed, "#cancel-btn")
+    def on_cancel(self) -> None:
+        self.dismiss(False)
+
+
+# ============================================================
+# Main App
+# ============================================================
+
+
+class WebopenTUI(App[None]):
+    """Textual TUI for managing webopen bookmarks."""
+
+    TITLE = "webopen — 书签管理器"
+
+    CSS = """
+    #search {
+        dock: top;
+        margin: 0 1;
+    }
+
+    #table {
+        height: 1fr;
+    }
+
+    #stats {
+        height: 1;
+        content-align: center middle;
+    }
+
+    DataTable > .datatable--header {
+        text-style: bold;
+    }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+n", "add_bookmark", "添加", priority=True),
+        Binding("delete", "delete_bookmark", "删除", priority=True),
+        Binding("ctrl+f, /", "focus_search", "搜索", priority=True),
+        Binding("enter", "open_selected", "打开", priority=True),
+        Binding("escape", "reset_focus", "", show=False),
+        Binding("q", "quit", "退出"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.bookmarks: list[tuple[str, str]] = []
+        self._filtered: list[tuple[str, str]] = []
+        self._pending_delete: str | None = None
+        self._last_click_time: float = 0
+
+    # ----- Lifecycle -----
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield Input(placeholder="搜索书签...", id="search")
+        yield DataTable(id="table")
+        yield Label(id="stats")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one("#table", DataTable)
+        table.add_column("快捷键")
+        table.add_column("网址")
+        table.focus()
+        self._load()
+
+    # ----- Data -----
+
+    def _load(self) -> None:
+        """Reload bookmarks from disk and refresh the table."""
+        self.bookmarks = load_bookmarks()
+        self._refresh()
+
+    def _refresh(self) -> None:
+        """Re-render the table from self.bookmarks, applying the search filter."""
+        table = self.query_one("#table", DataTable)
+        table.clear()
+        query = self.query_one("#search", Input).value.lower().strip()
+
+        filtered: list[tuple[str, str]] = []
+        for key, url in self.bookmarks:
+            if not query or query in key.lower() or query in url.lower():
+                filtered.append((key, url))
+                table.add_row(key, url, key=key)
+
+        self._filtered = filtered
+        self.query_one("#stats", Label).update(
+            f"显示 {len(filtered)} / 共 {len(self.bookmarks)} 个书签  |  Enter 打开"
+        )
+        # Move cursor to first row so Enter works immediately
+        if filtered:
+            table.move_cursor(row=0, column=0)
+
+    # ----- Handlers -----
+
+    @on(Input.Changed, "#search")
+    def on_search_changed(self) -> None:
+        self._refresh()
+
+    @on(Click, "#table")
+    def on_table_click(self, event: Click) -> None:
+        """Open on single click (debounced to avoid double-open)."""
+        now = time.monotonic()
+        if now - self._last_click_time > 0.5:
+            self._open_selected()
+        self._last_click_time = now
+
+    # ----- Open selected bookmark -----
+
+    def _open_selected(self) -> bool:
+        """Open the bookmark at the current cursor row. Returns True on success."""
+        table = self.query_one("#table", DataTable)
+        coord = table.cursor_coordinate
+        if coord.row < 0 or coord.row >= len(self._filtered):
+            self.notify("请先选择一个书签", severity="warning")
+            return False
+        key, url = self._filtered[coord.row]
+        try:
+            open_url(url)
+            self.notify(f"已打开: {key}")
+            return True
+        except RuntimeError as exc:
+            self.notify(str(exc), severity="error")
+            return False
+
+    def action_open_selected(self) -> None:
+        """Open the highlighted bookmark (triggered by Enter key)."""
+        # Don't intercept Enter when typing in search
+        if self.screen.focused is not None and self.screen.focused.id == "search":
+            return
+        self._open_selected()
+
+    # ----- Actions -----
+
+    def action_focus_search(self) -> None:
+        self.query_one("#search", Input).focus()
+
+    def action_reset_focus(self) -> None:
+        self.query_one("#table", DataTable).focus()
+
+    def action_add_bookmark(self) -> None:
+        self.push_screen(AddBookmarkScreen(), self._on_add_result)
+
+    def _on_add_result(self, result: tuple[str, str] | None) -> None:
+        if result is not None:
+            key, url = result
+            # Check for duplicate key
+            for k, _ in self.bookmarks:
+                if k == key:
+                    self.notify(f"书签 '{key}' 已存在", severity="error")
+                    return
+            append_bookmark(key, url)
+            self._load()
+            self.notify(f"已添加: {key}")
+        self.query_one("#table", DataTable).focus()
+
+    def action_delete_bookmark(self) -> None:
+        table = self.query_one("#table", DataTable)
+        coord = table.cursor_coordinate
+        if coord.row < 0 or coord.row >= len(self._filtered):
+            self.notify("请先选择一个书签", severity="warning")
+            return
+        key, url = self._filtered[coord.row]
+        self._pending_delete = key
+        self.push_screen(DeleteConfirm(key, url), self._on_delete_result)
+
+    def _on_delete_result(self, confirmed: bool) -> None:
+        if confirmed and self._pending_delete:
+            remove_bookmark_by_key(self._pending_delete)
+            self._load()
+            self.notify(f"已删除: {self._pending_delete}")
+        self._pending_delete = None
+        self.query_one("#table", DataTable).focus()
+
+
+# ============================================================
+# Entry point
+# ============================================================
+
+def main() -> None:
+    # Ensure bookmark file exists
+    BOOKMARK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BOOKMARK_FILE.touch(exist_ok=True)
+
+    app = WebopenTUI()
+    app.run()
+
+
+if __name__ == "__main__":
+    main()
