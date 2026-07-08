@@ -84,8 +84,21 @@ def remove_bookmark_by_key(target: str) -> None:
 # ============================================================
 
 
+def _check_wsl_interop() -> None:
+    """Raise RuntimeError if WSL interop is disabled."""
+    if not _IS_WSL:
+        return
+    if not Path("/proc/sys/fs/binfmt_misc/WSLInterop").exists():
+        raise RuntimeError(
+            "WSL Interop 已关闭，无法从 WSL 打开浏览器。\n"
+            "请在 Windows 终端 (PowerShell) 运行:  wsl --shutdown\n"
+            "然后重新打开 WSL 终端。"
+        )
+
+
 def open_url(url: str) -> None:
     """Open a URL in the default browser, respecting BROWSER and WSL."""
+    _check_wsl_interop()
     browser = os.environ.get("BROWSER")
     kwargs: dict = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 

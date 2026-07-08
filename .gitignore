@@ -1,0 +1,5 @@
+# python cache file
+_pycache_/
+*.pyc
+*.pyo
+*.pyd

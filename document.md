@@ -23,6 +23,8 @@
 
 ### 核心功能
 
+### CLI 模式
+
 | 功能         | 命令示例                            | 说明                                        |
 | ------------ | ----------------------------------- | ------------------------------------------- |
 | 添加书签     | `webopen add gh https://github.com` | 快捷键 `gh` 绑定到 GitHub                   |
@@ -32,6 +34,16 @@
 | 删除书签     | `wi rm gh`                          | 移除快捷键                                  |
 | 帮助         | `webopen --help`                    | 显示用法                                    |
 
+### TUI 模式
+
+| 功能         | 命令示例                            | 说明                                        |
+| ------------ | ----------------------------------- | ------------------------------------------- |
+| 启动 TUI     | `wi tui` 或 `webopen tui`           | 基于 Textual 的终端交互界面                 |
+| 搜索书签     | `Ctrl+F` 或 `/`                     | 实时过滤表格内容                            |
+| 添加书签     | `Ctrl+N`                            | 弹窗填写关键词和网址                        |
+| 删除书签     | `Delete`                            | 弹窗确认后删除                              |
+| 打开网址     | `Enter` 或鼠标单击                  | 调用系统浏览器打开选中书签                  |
+
 ### 进阶特性（可扩展）
 
 - **Shell 自动补全**（bash / zsh / fish）：输入 `wi ` 后按 Tab 自动列出所有快捷键  
@@ -40,6 +52,7 @@
 - **静默模式**：`--quiet` 选项，用于脚本中静默打开，不输出提示  
 - **打开前确认**：`--confirm` 选项，防止误触  
 - **自定义浏览器**：通过 `--browser firefox` 临时指定，或设置环境变量 `BROWSER`
+- **WSL Interop 检测**：自动检测 WSL Interop 状态，禁用时给出明确修复指引
 
 ---
 
@@ -162,13 +175,20 @@ export WEBOPEN_FZF_OPTS="--height=20 --border --reverse --color=16"
 
 ```
 webopen/
-├── bin/webopen           # 主脚本（Bash）
-├── completions/          # 各 shell 补全
-├── tests/                # Bats 单元测试
-├── Makefile              # 安装/卸载/测试
+├── bin/
+│   ├── webopen              # 主脚本（Bash CLI）
+│   └── webopen-tui          # TUI 界面（Python + Textual）
+├── completions/
+│   ├── webopen.bash         # Bash 自动补全
+│   ├── webopen.zsh          # Zsh 自动补全
+│   └── webopen.fish         # Fish 自动补全
+├── tests/
+│   └── test_webopen.bats    # Bats 集成测试
+├── Makefile                 # 安装/卸载/测试
 ├── README.md
-├── LICENSE               # MIT
-└── CONTRIBUTING.md
+├── LICENSE                  # MIT
+├── CONTRIBUTING.md
+└── document.md              # 设计文档
 ```
 
 ### 运行测试
@@ -215,6 +235,7 @@ A: `webopen` 追求极简 —— 无数据库、无复杂依赖（仅依赖 `fzf
 
 **Q: 如何在 Windows WSL 中使用？**  
 A: 完全支持。需要安装 `fzf` 和 `wslu`（提供 `wslview` 作为 `xdg-open` 替代）。
+如果遇到 `WSL Interop 已关闭` 错误，请在 Windows PowerShell 中运行 `wsl --shutdown` 后重新打开 WSL 终端。
 
 ---
 

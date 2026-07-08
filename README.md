@@ -84,6 +84,33 @@ wi --browser firefox gg   # Use specific browser
 
 ---
 
+## WSL Troubleshooting
+
+If you're using WSL and get:
+
+```
+WSL Interop 功能已关闭，无法从 WSL 打开浏览器。
+```
+
+It means WSL Interop is disabled. Fix:
+
+```powershell
+# In Windows PowerShell (as admin):
+wsl --shutdown
+```
+
+Then restart your WSL terminal. After that, `wi` will be able to launch the
+Windows browser.
+
+Alternatively, install `wslu` (provides `wslview`) for better WSL integration:
+
+```bash
+sudo apt install wslu       # Debian/Ubuntu
+sudo pacman -S wslu         # Arch
+```
+
+---
+
 ## Environment Variables
 
 | Variable | Default | Description |
