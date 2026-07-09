@@ -16,7 +16,7 @@ Two modes, one bookmark file:
 
 ```bash
 # Install via Makefile
-git clone https://github.com/yourname/webopen.git
+git clone https://github.com/Naclarb/webopen.git
 cd webopen
 make install
 
